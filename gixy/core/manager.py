@@ -16,7 +16,7 @@ from gixy.directives.directive import (
     SetByLuaDirective,
     SetDirective,
 )
-from gixy.core.regexp import Regexp
+from gixy.core.regexp import Regexp, RegexpParseError
 from gixy.core.variable import Variable
 from gixy.parser.nginx_parser import NginxParser
 
@@ -42,6 +42,7 @@ class Manager(object):
         # Diagnostics for directives skipped while parsing; audit-phase
         # diagnostics live on self.auditor. Both surfaced via self.errors.
         self.parse_errors = []
+        self._skipped_regexes = set()
 
     @property
     def errors(self):
@@ -158,16 +159,24 @@ class Manager(object):
         except Exception:
             pass
 
-    @staticmethod
-    def _provided_variables(directive):
+    def _provided_variables(self, directive):
         """Variables a directive contributes to the scope, tolerant of regexes
         the engine can't parse (PCRE branch reset, recursion and the like).
 
         Such a regex yields no analyzable captures rather than aborting the
-        whole audit, mirroring _register_regex_captures.
+        whole audit, and is reported once as a warning.
         """
         try:
             return directive.variables
+        except RegexpParseError as e:
+            skipped = (directive.file, directive.line, e.regex)
+            if skipped not in self._skipped_regexes:
+                self._skipped_regexes.add(skipped)
+                LOG.warning(
+                    "Skipping regex '%s' at %s:%s: Gixy-Next cannot parse it (%s)",
+                    e.regex, directive.file, directive.line, e,
+                )
+            return []
         except Exception:
             return []
 

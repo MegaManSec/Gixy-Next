@@ -1,6 +1,7 @@
 import pytest
 
 import gixy.core.sre_parse.sre_parse as sre_parse
+from gixy.core.regexp import Regexp
 
 
 def test_pcre_verb_removal():
@@ -83,3 +84,18 @@ def test_global_flags_still_work():
     result = sre_parse.parse(config)
     assert len(result) == 5
     assert all(token[0] == "literal" for token in result)
+
+
+@pytest.mark.parametrize("config,expected", [
+    ("(?x)a b(?-x) c", r"ab\ c"),
+    ("(?x)a(?-x: b) c", r"a(?:\ b)c"),
+    ("(?i)a(?-i)b", "ab"),
+    ("(?i-s)a", "a"),
+])
+def test_inline_flags_can_be_unset(config, expected):
+    assert str(Regexp(config)) == expected
+
+
+def test_unset_inline_flag_requires_a_flag():
+    with pytest.raises(sre_parse.error):
+        sre_parse.parse("(?-)a")
