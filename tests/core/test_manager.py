@@ -476,3 +476,18 @@ def test_chained_conditional_assignments_are_audited_in_linear_time(initial, exp
     assert bool(issues) == expected
     assert all(len(issue.directives) < 200 for issue in issues)
     assert not manager.errors
+
+
+def test_unparseable_regex_is_warned_once_with_its_location(caplog):
+    caplog.set_level(logging.WARNING, logger='gixy.core.manager')
+    manager = _audit("""http { server {
+        location ~ "^/(?|(a)|(b))$" { add_header X $1; }
+        location ~ "(?i)^/x(?-i)y$" { return 200; }
+        location @named { return 200; }
+    } }""")
+    warnings = [r.getMessage() for r in caplog.records if r.name == 'gixy.core.manager']
+    assert warnings == [
+        "Skipping regex '^/(?|(a)|(b))$' at /tmp/inline.conf:2: "
+        "Gixy-Next cannot parse it (unexpected end of pattern)"
+    ]
+    assert not manager.errors

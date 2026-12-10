@@ -29,6 +29,14 @@ class RegexpTooComplex(Exception):
     """The regex expands to more candidates than the generation budget allows."""
 
 
+class RegexpParseError(sre_parse.error):
+    """The parser cannot model the regex `regex`."""
+
+    def __init__(self, regex, reason):
+        super().__init__(reason)
+        self.regex = regex
+
+
 def _build_reverse_list(original):
     """Characters not in `original`, letters first and control characters last."""
     return tuple(c for c in _GENERATE_ORDER if c not in original)
@@ -1202,7 +1210,7 @@ class Regexp(object):
             )
         except sre_parse.error as e:
             LOG.debug("Failed to parse regex: %s (%s)", self.source, str(e))
-            raise e
+            raise RegexpParseError(self.source, str(e)) from e
 
         return self._parsed
 

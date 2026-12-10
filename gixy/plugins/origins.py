@@ -129,8 +129,7 @@ class origins(Plugin):
         try:
             regexp = Regexp(pattern, case_sensitive=case_sensitive)
             candidates = list(regexp.generate("`", anchored=True, max_repeat=5))
-        except PARSE_ERRORS as e:
-            LOG.warning("Failed to parse regex: %s (%s)", pattern, str(e))
+        except PARSE_ERRORS:
             return False
         except RegexpTooComplex as e:
             LOG.warning("Regex too complex to analyze: %s (%s)", pattern, str(e))

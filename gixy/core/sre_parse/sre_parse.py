@@ -893,10 +893,15 @@ def _parse(source, state):
                         )
                 else:
                     # flags
-                    if not source.next in FLAGS:
+                    if not source.next in FLAGS and source.next != "-":
                         raise error("unexpected end of pattern")
                     while source.next in FLAGS:
                         state.flags = state.flags | FLAGS[sourceget()]
+                    if sourcematch("-"):
+                        if not source.next in FLAGS:
+                            raise error("missing flag")
+                        while source.next in FLAGS:
+                            state.flags = state.flags & ~FLAGS[sourceget()]
                     if sourcematch(":"):
                         group = 2
             if group:
