@@ -151,7 +151,11 @@ def test_subject_boundary():
     assert subject_boundary('$uri$args') is None
     assert subject_boundary('$unknown') is None
     get_context().add_var('copy', Variable(name='copy', value='$http_origin'))
-    assert subject_boundary('$copy') is None
+    assert not subject_boundary('$copy').can_contain('\n')
+    get_context().add_var('opaque', Variable(name='opaque', have_script=False))
+    get_context().add_var('partial', Variable(name='partial', value='$http_origin$opaque'))
+    assert subject_boundary('$opaque') is None
+    assert subject_boundary('$partial') is None
     purge_context()
     assert subject_boundary('$uri') is None
 

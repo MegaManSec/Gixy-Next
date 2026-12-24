@@ -16,7 +16,11 @@ _query_results = None
 
 
 def memoize_query(on_cycle):
-    """Memoize a query within its outermost call; one met again while being answered is a cycle worth `on_cycle`."""
+    """
+    Memoize a query within its outermost call.
+
+    One met again while being answered is a cycle worth `on_cycle`, and so is a chain too long to follow.
+    """
     def decorator(method):
         @functools.wraps(method)
         def wrapper(*args):
@@ -25,6 +29,8 @@ def memoize_query(on_cycle):
                 _query_results = {}
                 try:
                     return wrapper(*args)
+                except RecursionError:
+                    return on_cycle
                 finally:
                     _query_results = None
             key = (method,) + args
@@ -74,13 +80,16 @@ def subject_boundary(script):
     Model of the variable a regex in `script` is matched against, to bound its captures.
 
     :param str script: Nginx script, e.g. the subject of an `if` or a `map`.
-    :return Regexp|None: the variable's regexp, None unless `script` is a single variable that has one.
+    :return Regexp|Variable|None: the variable's regexp or the variable itself, None unless `script` is a
+        single variable whose value is known.
     """
     try:
         compiled = compile_script(script)
     except IndexError:
         return None
-    return compiled[0].regexp if len(compiled) == 1 else None
+    if len(compiled) != 1:
+        return None
+    return compiled[0].regexp or (compiled[0] if compiled[0].is_known else None)
 
 
 def compile_hash_entry(var):
@@ -122,7 +131,7 @@ class Variable(object):
 
         :param str|None name: variable name.
         :param str|Regexp value: variable value..
-        :param Regexp boundary: variable boundary set.
+        :param Regexp|Variable boundary: variable boundary set.
         :param Directive provider: directive that provide variable (e.g. if, location, rewrite, etc.).
         :param bool have_script: may variable have nginx script or not (mostly used to indicate a string literal).
         :param str ctx: used for MapBlock/GeoBlock and MapDirective encapsulation
@@ -138,12 +147,14 @@ class Variable(object):
         self.final_value = value
         self.ctx = ctx
         self.alternatives = alternatives
+        self.unresolved = value is None and not alternatives
         if isinstance(value, Regexp):
             self.regexp = value
         elif have_script and not alternatives:
             self.depends = compile_script(
                 value, ctx
             )  # XXX: Do we want to append new_depends below?
+            self.unresolved = len(self.depends) < sum(map(bool, EXTRACT_RE.split(str(value))))
             for iteration in range(
                 10
             ):  # 10 is arbitrary, just avoid infinite loop (is it possible?)
@@ -300,6 +311,27 @@ class Variable(object):
 
         # Otherwise checks literal
         return self.value and self.value[0] == char
+
+    @property
+    def is_known(self):
+        """
+        Checks if every value the variable is built from can be traced.
+
+        :return: False if one comes from a module Gixy-Next does not model or is not assigned in this scope.
+        """
+        pending, seen = [self], set()
+        while pending:
+            var = pending.pop()
+            if var in seen or var.regexp:
+                continue
+            seen.add(var)
+            if var.unresolved or (var.name and var.provider is None and var.value == var.name):
+                return False
+            if isinstance(var.value, list):
+                pending.extend(dep for entry in var.value for dep in compile_hash_entry(entry) or ())
+            else:
+                pending.extend(var.depends or var.alternatives or ())
+        return True
 
     @property
     def options(self):
