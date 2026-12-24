@@ -50,6 +50,16 @@ class if_is_evil(Plugin):
         grandparent = parent.parent
 
         if grandparent and grandparent.name == "location":
+            if directive.name == "tunnel_pass":
+                override = self._later_override(parent, grandparent)
+                if override:
+                    self.add_issue(
+                        directive=[directive, override],
+                        reason="A later `if` in this `location` replaces the `tunnel_pass` configuration when both "
+                        "match, so the CONNECT request fails with a 500.",
+                    )
+                return
+
             reason = "Directive `{directive}` is unsafe inside `if` within a `location` block.".format(
                 directive=directive.name
             )
@@ -60,3 +70,12 @@ class if_is_evil(Plugin):
                     "or when it redirects to an absolute URL."
                 )
             self.add_issue(directive=directive, reason=reason)
+
+    @staticmethod
+    def _later_override(block, location):
+        """First `if` after `block` that can match without returning or tunnelling the request itself."""
+        blocks = location.find("if", flat=True)
+        for later in blocks[blocks.index(block) + 1:]:
+            if not later.some("return") and not later.some("tunnel_pass"):
+                return later
+        return None
