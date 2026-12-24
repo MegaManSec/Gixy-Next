@@ -47,6 +47,11 @@ class if_is_evil(Plugin):
         if directive.name == "return":
             return
 
+        # "tunnel_pass" is safe too:
+        #   https://nginx.org/en/docs/http/ngx_http_tunnel_module.html
+        if directive.name == "tunnel_pass":
+            return
+
         grandparent = parent.parent
 
         if grandparent and grandparent.name == "location":
