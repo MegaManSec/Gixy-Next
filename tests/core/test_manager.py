@@ -478,6 +478,14 @@ def test_chained_conditional_assignments_are_audited_in_linear_time(initial, exp
     assert not manager.errors
 
 
+@pytest.mark.parametrize("initial,steps,expected", [("$args", 64, False), ("$uri", 64, True), ("$args", 400, True)])
+def test_chained_captures_are_bounded_by_the_initial_value(initial, steps, expected):
+    branches = " ".join('if ($value ~ ^([^?]*)p%d=([^&]*)) { set $value $1$2; }' % i for i in range(steps))
+    manager = _audit("server { set $value %s; %s return 302 /c$value; }" % (initial, branches))
+    assert any(plugin.name == "http_splitting" for plugin in manager.results) == expected
+    assert not manager.errors
+
+
 def test_unparseable_regex_is_warned_once_with_its_location(caplog):
     caplog.set_level(logging.WARNING, logger='gixy.core.manager')
     manager = _audit("""http { server {
