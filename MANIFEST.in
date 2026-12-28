@@ -1,2 +1,3 @@
 include gixy/formatters/templates/*
+include gixy/core/public_suffix_list.dat
 graft tests
