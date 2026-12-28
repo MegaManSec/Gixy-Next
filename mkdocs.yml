@@ -98,6 +98,7 @@ nav:
       - plugins/host_spoofing.md
       - plugins/http2_misdirected_request.md
       - plugins/http_splitting.md
+      - plugins/https_downgrade_redirect.md
       - plugins/if_is_evil.md
       - plugins/invalid_regex.md
       - plugins/low_keepalive_requests.md
