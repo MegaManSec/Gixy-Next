@@ -63,6 +63,7 @@ class origins(Plugin):
     help_url = "https://gixy.io/plugins/origins/"
     directives = ["if"]
     supports_full_config = True
+    MAX_FLAG_VALUES = 64
     options = {"domains": ["*"], "https_only": False, "lower_hostname": True}
     options_help = {
         "domains": (
@@ -135,6 +136,8 @@ class origins(Plugin):
             LOG.warning("Regex too complex to analyze: %s (%s)", pattern, str(e))
             return False
         for candidate_match in candidates:
+            if candidate_match == "^$":  # no Origin or Referer sent
+                continue
             try:
                 candidate_match = candidate_match.encode("idna").decode()
             except UnicodeError:
@@ -390,6 +393,9 @@ class origins(Plugin):
             more = self._more_headers(block)
             if node not in headers and node not in more:
                 continue
+            origins_set = [directive for directive, _ in self._header_directives(more, "access-control-allow-origin")]
+            if node in more and origins_set[-1] is not node:
+                continue
             values = [value for _, value in self._header_directives(headers, "access-control-allow-credentials")]
             more_values = [value for _, value in self._header_directives(more, "access-control-allow-credentials")]
             if any(value.strip().strip("\"'") == "true" for value in values + more_values[-1:]):
@@ -415,6 +421,14 @@ class origins(Plugin):
                 yield from cls._blocks_below(child)
 
     def _has_origin_allowlist(self, directive):
+        return (
+            self._in_origin_if(directive)
+            or any(parent.name == "if" and self._flag_excludes_untrusted(parent) for parent in directive.parents)
+            or self._has_origin_guard(directive)
+        )
+
+    def _in_origin_if(self, directive):
+        """Inside an `if` that only an allowlisted Origin enters."""
         for parent in directive.parents:
             if parent.name != "if" or not self._is_origin_reflection(parent.variable or ""):
                 continue
@@ -430,7 +444,37 @@ class origins(Plugin):
                 and "$" not in parent.value
             ):
                 return True
-        return self._has_origin_guard(directive)
+        return False
+
+    @staticmethod
+    def _enters(block, value):
+        """Whether NGINX runs an `if ($flag)`, `=` or `!=` block when `$flag` holds `value`."""
+        if block.operand is None:
+            return value not in ("", "0")
+        return (value == block.value) == (block.operand == "=")
+
+    def _flag_excludes_untrusted(self, block):
+        """An `if` on a flag whose value for an untrusted Origin, assigned by `set` or a map, fails the condition."""
+        name = bare_variable_name(block.variable)
+        if name is None or block.operand not in (None, "=", "!=") or "$" in (block.value or ""):
+            return False
+        sets = [
+            sd
+            for scope in reversed(list(block.parents))
+            for sd in scope.find("set", flat=True)
+            if isinstance(sd, SetDirective) and sd.variable == name
+        ]
+        if not sets:
+            return self._origin_map_decides(block, enters=False)
+        values = {""}
+        for sd in sets:
+            if self._in_origin_if(sd):
+                continue
+            values |= {EXTRACT_RE.sub(lambda m: value if m[1].strip("{}").lower() == name else m[0], sd.value)
+                       for value in values}
+            if len(values) > self.MAX_FLAG_VALUES or any("$" in value for value in values):
+                return False
+        return not any(self._enters(block, value) for value in values)
 
     def _has_origin_guard(self, directive):
         """An `if` in the serving location or its server that returns an error for every origin outside an allowlist."""
@@ -443,32 +487,37 @@ class origins(Plugin):
                 continue
             for block in scope.children:
                 returns = block.find("return") if block.name == "if" else []
-                if not returns or not block.variable or not is_error_return(returns[0]):
-                    continue
-                if not self._is_origin_reflection(block.variable):
-                    if self._origin_flag_rejects(block):
-                        return True
-                    continue
-                if block.operand in ("!~", "!~*"):
-                    analyzed = self._analyze(block.value, block.operand == "!~", "origin")
-                    if analyzed and not (self.insecure_set or self.invalid_set):
-                        return True
-                if (
-                    block.operand == "!="
-                    and block.value.startswith(("http://", "https://"))
-                    and "$" not in block.value
-                ):
+                if returns and is_error_return(returns[0]) and self._untrusted_enters(block):
                     return True
         return False
 
-    def _origin_flag_rejects(self, block):
-        """`if ($flag = X) { return .. }` where `$flag` is a map of $http_origin whose `default`
-        is X and whose regex keys pass the checks."""
-        if block.operand not in ("=", "!="):
+    def _untrusted_enters(self, block):
+        """An `if` that every Origin outside an allowlist enters."""
+        if not self._is_origin_reflection(block.variable or ""):
+            return self._origin_map_decides(block, enters=True)
+        if block.operand in ("!~", "!~*"):
+            analyzed = self._analyze(block.value, block.operand == "!~", "origin")
+            return analyzed and not (self.insecure_set or self.invalid_set)
+        return block.operand == "!=" and block.value.startswith(("http://", "https://")) and "$" not in block.value
+
+    def _cleared_for_untrusted(self, sd):
+        """A `set` followed, in the same block, by an `if` that replaces its value for every untrusted Origin."""
+        siblings = sd.parent.children
+        return any(
+            block.name == "if"
+            and any(other.variable == sd.variable for other in block.find("set") if isinstance(other, SetDirective))
+            and self._untrusted_enters(block)
+            for block in siblings[siblings.index(sd) + 1:]
+        )
+
+    def _origin_map_decides(self, block, enters):
+        """`if ($flag)`, `=` or `!=` where `$flag` is a map of $http_origin whose `default` enters the block,
+        or skips it when `enters` is False, and whose regex keys with the opposite outcome pass the checks."""
+        if block.operand not in (None, "=", "!="):
             return False
 
         def rejects(value):
-            return (value.strip("\"'") == block.value) == (block.operand == "=")
+            return self._enters(block, value.strip("\"'")) == enters
 
         name = bare_variable_name(block.variable)
         for mb in self._root.find_recursive("map"):
@@ -558,7 +607,7 @@ class origins(Plugin):
         the entry an untrusted Origin selects in a map keyed on such a map's variable, and
         every entry of maps keyed on variables unrelated to the Origin."""
         for sd in sets:
-            if sd.variable != name or self._has_origin_allowlist(sd):
+            if sd.variable != name or self._has_origin_allowlist(sd) or self._cleared_for_untrusted(sd):
                 continue
             yield sd, sd.value
         maps = [mb for mb in root.find_recursive("map") if isinstance(mb, MapBlock)]

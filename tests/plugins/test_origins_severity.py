@@ -20,6 +20,16 @@ def test_referrer_typo_is_low():
     assert _severities(config) == ["LOW"]
 
 
+@pytest.mark.parametrize("pattern,severities", [
+    ("^(https://trusted\\.example)?$", []),
+    ("^(https://trusted\\.example)?", ["HIGH", "LOW"]),
+    ("^.*$", ["HIGH"]),
+])
+def test_only_an_anchored_pattern_may_match_an_empty_origin(pattern, severities):
+    config = 'http { server { if ($http_origin !~ "%s") { return 403; } } }' % pattern
+    assert _severities(config) == severities
+
+
 @pytest.mark.parametrize("fixture,severity", [
     ("reflect_add_header.conf", "MEDIUM"),
     ("reflect_more_set_headers.conf", "MEDIUM"),
@@ -39,6 +49,7 @@ def test_referrer_typo_is_low():
     ("reflect_more_credentials_overridden.conf", "MEDIUM"),
     ("reflect_more_credentials_cleared.conf", "MEDIUM"),
     ("reflect_more_credentials_reset.conf", "HIGH"),
+    ("reflect_more_overridden_with_credentials.conf", "MEDIUM"),
 ])
 def test_reflection_is_high_only_with_credentials(fixture, severity):
     assert _severities((FIXTURES / fixture).read_text()) == [severity]
