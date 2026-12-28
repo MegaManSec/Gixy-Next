@@ -126,6 +126,51 @@ def test_only_checks_that_cover_every_untrusted_origin_exempt_a_reflection(maps,
     assert _severities("http { %s server { location / { %s } } }" % (maps, body)) == severities
 
 
+@pytest.mark.parametrize("server,severities", [
+    # a `rewrite` without a flag runs on to the guard
+    (f'location / {{ rewrite ^/api/(.*)$ /v1/$1; {UNTRUSTED} {{ return 403; }} {REFLECT} }}', []),
+    (f'location / {{ rewrite ^/api/(.*)$ /$1 break; {UNTRUSTED} {{ return 403; }} {REFLECT} }}', ["MEDIUM"]),
+    (f'location / {{ set $cors $http_origin; rewrite ^/api/(.*)$ /v1/$1; {UNTRUSTED} {{ set $cors ""; }} {COPY} }}',
+     []),
+    (f'location / {{ set $cors $http_origin; rewrite ^/api/(.*)$ /$1 break; {UNTRUSTED} {{ set $cors ""; }} {COPY} }}',
+     ["MEDIUM"]),
+    # a response sent at `server` level does not carry a location's header, unless `error_page` sends it to one
+    (f'if ($arg_r) {{ return 301 https://example.com$request_uri; }} {UNTRUSTED} {{ return 403; }}'
+     f' location / {{ {REFLECT} }}', []),
+    (f'rewrite ^/old https://example.com/new; {UNTRUSTED} {{ return 403; }} location / {{ {REFLECT} }}', []),
+    (f'if ($arg_r) {{ return 301 https://example.com$request_uri; }} {UNTRUSTED} {{ return 403; }} {REFLECT}',
+     ["MEDIUM"]),
+    (f'if ($arg_r) {{ return 200 ok; }} {UNTRUSTED} {{ return 403; }} location / {{ {REFLECT} }}', []),
+    (f'error_page 301 @app; if ($arg_r) {{ return 301 https://example.com$request_uri; }}'
+     f' {UNTRUSTED} {{ return 403; }} location @app {{ {REFLECT} }}', ["MEDIUM"]),
+    (f'rewrite ^/a /b last; {UNTRUSTED} {{ return 403; }} location / {{ {REFLECT} }}', ["MEDIUM"]),
+    (f'if ($arg_x) {{ break; }} {UNTRUSTED} {{ return 403; }} location / {{ {REFLECT} }}', ["MEDIUM"]),
+    # an internal redirect carries a flag set in another location
+    (f'location /pub/ {{ set $ok yes; try_files $uri @app; }}'
+     f' location @app {{ if ($ok = yes) {{ {REFLECT} }} }}', ["MEDIUM"]),
+    (f'location /a {{ set $ok yes; rewrite ^ /b last; }} location /b {{ if ($ok = yes) {{ {REFLECT} }} }}', ["MEDIUM"]),
+    (f'location /a {{ {TRUSTED} {{ set $ok yes; }} rewrite ^ /b last; }}'
+     f' location /b {{ if ($ok = yes) {{ {REFLECT} }} }}', []),
+    # the `set` directives at `server` level run first, wherever they are written
+    (f'location / {{ set $ok "${{ok}}B"; if ($ok = AB) {{ {REFLECT} }} }} set $ok A;', ["MEDIUM"]),
+    (f'location /b {{ set $ok "${{ok}}B"; if ($ok = AB) {{ {REFLECT} }} }}'
+     f' location /a {{ set $ok A; rewrite ^ /b last; }}', ["MEDIUM"]),
+    # a location that always replaces the variable first does not see another location's value
+    (f'location /a {{ set $cors $http_origin; rewrite ^ /b last; }} location /b {{ {COPY} }}', ["MEDIUM"]),
+    (f'location /a {{ set $cors $http_origin; rewrite ^ /b last; }} location /b {{ set $cors ""; {COPY} }}', []),
+    (f'location /a {{ set $cors $http_origin; rewrite ^ /b last; }}'
+     f' location /b {{ if ($arg_x) {{ break; }} set $cors ""; {COPY} }}', ["MEDIUM"]),
+    (f'location /a {{ set $ok 1; rewrite ^ /b last; }}'
+     f' location /b {{ {TRUSTED} {{ set $ok 1; }} if ($ok) {{ {REFLECT} }} }}', ["MEDIUM"]),
+    (f'location /a {{ set $ok 1; rewrite ^ /b last; }}'
+     f' location /b {{ set $ok ""; {TRUSTED} {{ set $ok 1; }} if ($ok) {{ {REFLECT} }} }}', []),
+    (f'location /a {{ set $ok 1; rewrite ^ /b last; }} location /b {{ if ($ok) {{ {REFLECT} }} set $ok ""; }}',
+     ["MEDIUM"]),
+])
+def test_guards_and_flags_follow_the_request_across_blocks(server, severities):
+    assert _severities("http { server { %s } }" % server) == severities
+
+
 @pytest.mark.parametrize("option,severity", [("", "MEDIUM"), ("-s 404", "HIGH"), ("-t text/html", "HIGH"), ("-a", "HIGH")])
 def test_only_an_unconditional_headers_more_command_overrides(option, severity):
     config = (

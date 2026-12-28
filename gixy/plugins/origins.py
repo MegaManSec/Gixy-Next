@@ -478,12 +478,15 @@ class origins(Plugin):
             return self._origin_map_decides(block, enters=False)
         if name in self._other_names:
             return False
-        sets = [
-            sd
-            for scope in reversed(list(block.parents))
-            for sd in scope.find("set", flat=True)
-            if isinstance(sd, SetDirective) and sd.variable == name
-        ]
+        scopes = list(block.parents)
+        server = next((scope for scope in scopes if scope.name == "server"), self._root)
+        first = server.find("set", flat=True)
+        last = [sd for scope in reversed(scopes[:scopes.index(server)]) for sd in scope.find("set", flat=True)]
+        between = [sd for sd in server.find_recursive("set") if all(sd is not own for own in first + last)]
+        location = next((scope for scope in scopes if scope.name == "location"), None)
+        if location is not None and name in self._replaced(location, block):
+            between = []
+        sets = [sd for sd in first + between + last if isinstance(sd, SetDirective) and sd.variable == name]
         values = {""}
         for sd in sets:
             if self._in_origin_if(sd):
@@ -503,11 +506,13 @@ class origins(Plugin):
         for scope in filter(None, scopes):
             if scope.name == "location" and scope.find_recursive("location"):
                 continue
+            unseen = scope.name == "server" and scopes[0] is not None and not self._named_error_page(scope)
             for block in scope.children:
                 returns = block.find("return") if block.name == "if" else []
                 if returns and is_error_return(returns[0]) and self._untrusted_enters(block):
                     return True
-                if any(self._ends_rewrite(step) for step in self._steps(block)):
+                steps = [step for step in self._steps(block) if not (unseen and self._answers(step))]
+                if any(map(self._ends_rewrite, steps)):
                     break
         return False
 
@@ -516,9 +521,27 @@ class origins(Plugin):
         return node.children if node.name == "if" else [node]
 
     @staticmethod
-    def _ends_rewrite(directive):
+    def _named_error_page(server):
+        """Whether an `error_page` in effect at `server` level sends a response to a named location."""
+        return any(
+            error_page.args[-1].startswith("@")
+            for scope in (server, *server.parents)
+            for error_page in scope.find("error_page")
+        )
+
+    @staticmethod
+    def _answers(directive):
+        """A `return` or redirecting `rewrite` that answers the request without an error."""
+        if directive.name == "rewrite":
+            return directive.redirects
+        return directive.name == "return" and not is_error_return(directive)
+
+    @classmethod
+    def _ends_rewrite(cls, directive):
         """A directive that can keep a request from the rest of its block without answering it with an error."""
-        return directive.name in ("return", "break", "rewrite") and not is_error_return(directive)
+        if directive.name == "rewrite":
+            return directive.stops_processing
+        return directive.name == "break" or cls._answers(directive)
 
     def _untrusted_enters(self, block):
         """An `if` that every Origin outside an allowlist enters."""
@@ -597,13 +620,27 @@ class origins(Plugin):
                 if name == header or (wildcard and name.endswith("*") and header.startswith(name[:-1])):
                     yield node, value
 
-    @staticmethod
-    def _sets_in_scope(root, node):
+    def _replaced(self, location, until=None):
+        """Variables that a `set` of `location` always replaces, before `until` or anything that can end
+        the rewrite phase, with a value that does not depend on the old one."""
+        names = set()
+        for child in location.children:
+            if child is until or any(map(self._ends_rewrite, self._steps(child))):
+                break
+            if isinstance(child, SetDirective) and child.variable not in (
+                match[1].strip("{}").lower() for match in EXTRACT_RE.finditer(child.value)
+            ):
+                names.add(child.variable)
+        return names
+
+    def _sets_in_scope(self, root, node):
         """`set` directives that can run for a request the header directive `node` applies to.
 
         Inside a location: the location chain and the enclosing server, flattened
-        through `if` blocks. At server level: every `set` in that server, since the
-        header is inherited into its locations. Above that: the whole configuration.
+        through `if` blocks, and those of the server's other locations, whose values
+        an internal redirect keeps, unless the location replaces the variable.
+        At server level: every `set` in that server, since the header is inherited
+        into its locations. Above that: the whole configuration.
         """
         chain = []
         server = None
@@ -615,7 +652,9 @@ class origins(Plugin):
         if server is None:
             scope = root.find_recursive("set")
         elif any(block.name == "location" for block in chain):
-            scope = (sd for block in chain for sd in block.find("set", flat=True))
+            replaced = self._replaced(next(block for block in chain if block.name == "location"))
+            scope = [sd for block in chain for sd in block.find("set", flat=True)]
+            scope += [sd for sd in server.find_recursive("set") if getattr(sd, "variable", None) not in replaced]
         else:
             scope = server.find_recursive("set")
         return list({id(sd): sd for sd in scope if isinstance(sd, SetDirective)}.values())

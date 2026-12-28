@@ -57,7 +57,7 @@ map $http_origin $cors {
 add_header Access-Control-Allow-Origin $cors always;
 ```
 
-Only single-variable hops are followed (`set $cors $tmp;`, `default $tmp;`), and only `set` directives that can run for the request: those in the same `server` and the enclosing `location` chain, or in any of its locations for a header set at `server` level.
+Only single-variable hops are followed (`set $cors $tmp;`, `default $tmp;`), and only `set` directives that can run for the request: those in the same `server` and the enclosing `location` chain, or in any of its locations for a header set at `server` level. A `set` in another location also counts, since an internal redirect keeps its value, unless the header's location always replaces the variable.
 
 In a `map` keyed on `$http_origin` or a `set` copy of it, only `default` is followed, so a literal-key allowlist such as `https://trusted.example $http_origin;` is not flagged. A `map` keyed on an unrelated variable, such as `map $uri $cors { ~^/api/ $http_origin; }`, is followed through every entry. One keyed on the result of another Origin `map`, such as a `$cors_allowed` flag, is followed through the single entry an untrusted origin selects: the first map's `default` value looked up among the second map's literal keys, falling back to its `default`.
 
