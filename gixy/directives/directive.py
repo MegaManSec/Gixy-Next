@@ -77,6 +77,7 @@ class Directive:
     nginx_name = None
     is_block = False
     provide_variables = False
+    skips = frozenset()  # plugins a `# gixy: skip=` comment turns off here
 
     def __init__(self, name, args, raw=None):
         self.name = name

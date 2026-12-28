@@ -233,6 +233,7 @@ class RawParser(object):
             {"kind": "include", "name": "include", "args": list[str]}
             {"kind": "file_delimiter", "file": str}
             {"kind": "comment", "text": str}
+            {"kind": "inline_comment", "text": str}
             {"kind": "unexpected", "text": str}
         """
         result = []
@@ -260,28 +261,19 @@ class RawParser(object):
 
         return result
 
-    def _normalize_blocks(self, blocks, recovered):
+    def _normalize_blocks(self, blocks, recovered, opening_line=None):
         """Normalize crossplane 'parsed' list into list[dict] nodes."""
         result = []
 
-        # Filter out inline comments (comments that share line numbers with directives)
-        line_numbers_with_directives = set()
+        # Inline comments share a line number with a directive
+        line_numbers_with_directives = {opening_line}
         for item in blocks:
             if isinstance(item, dict) and item.get("directive") != "#":
                 line = item.get("line")
                 if line is not None:
                     line_numbers_with_directives.add(line)
 
-        filtered_blocks = []
-        for item in blocks:
-            if isinstance(item, dict) and item.get("directive") == "#":
-                # Skip comments that are on the same line as directives (inline comments)
-                if item.get("line") not in line_numbers_with_directives:
-                    filtered_blocks.append(item)
-            else:
-                filtered_blocks.append(item)
-
-        for node in filtered_blocks:
+        for node in blocks:
             if not isinstance(node, dict):
                 continue
 
@@ -299,7 +291,7 @@ class RawParser(object):
 
             if "block" in node:
                 # Block directive
-                children = self._normalize_blocks(node["block"], recovered)
+                children = self._normalize_blocks(node["block"], recovered, node.get("line"))
                 if directive_name == "if":
                     # Normalize condition args for if-blocks
                     args = self._parse_if_condition(args)
@@ -315,7 +307,8 @@ class RawParser(object):
                 # Simple directive / comment / include / lua blocks represented as directives
                 if directive_name == "#":
                     comment_text = node.get("comment", "").strip()
-                    if comment_text.startswith(
+                    inline = node.get("line") in line_numbers_with_directives
+                    if not inline and comment_text.startswith(
                         "configuration file "
                     ) and comment_text.endswith(":"):
                         file_path = comment_text[len("configuration file "):-1]
@@ -329,7 +322,7 @@ class RawParser(object):
                     else:
                         result.append(
                             {
-                                "kind": "comment",
+                                "kind": "inline_comment" if inline else "comment",
                                 "text": comment_text,
                                 "line": node.get("line"),
                             }
