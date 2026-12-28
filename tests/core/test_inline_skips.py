@@ -5,7 +5,7 @@ import pytest
 from gixy.core.config import Config
 from gixy.core.manager import Manager
 
-REDIRECT = "return 301 http://x.example/;"
+REDIRECT = "return 301 http://x.example.com/;"
 SKIP = "# gixy: skip=https_downgrade_redirect"
 
 
