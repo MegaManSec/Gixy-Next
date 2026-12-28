@@ -18,6 +18,7 @@ from gixy.directives.directive import (
     MapDirective,
     MoreClearHeadersDirective,
     MoreSetHeadersDirective,
+    RootDirective,
     SetDirective,
 )
 from gixy.plugins.plugin import Plugin
@@ -63,6 +64,7 @@ class origins(Plugin):
     help_url = "https://gixy.io/plugins/origins/"
     directives = ["if"]
     supports_full_config = True
+    MAX_FLAG_LENGTH = 1024
     options = {"domains": ["*"], "https_only": False, "lower_hostname": True}
     options_help = {
         "domains": (
@@ -80,6 +82,7 @@ class origins(Plugin):
         self.directive_type = None
         self.insecure_set = set()
         self.invalid_set = set()
+        self._allowlists = {}
 
         self.allowed_domains = None
         domains = self.config.get("domains")
@@ -135,6 +138,8 @@ class origins(Plugin):
             LOG.warning("Regex too complex to analyze: %s (%s)", pattern, str(e))
             return False
         for candidate_match in candidates:
+            if candidate_match == "^$":  # no Origin or Referer sent
+                continue
             try:
                 candidate_match = candidate_match.encode("idna").decode()
             except UnicodeError:
@@ -299,6 +304,14 @@ class origins(Plugin):
                     continue
         return True
 
+    def _is_allowlist(self, pattern, case_sensitive):
+        """Whether a regex passes the checks, so it matches only trusted origins."""
+        key = (pattern, case_sensitive)
+        if key not in self._allowlists:
+            analyzed = self._analyze(pattern, case_sensitive, "origin")
+            self._allowlists[key] = analyzed and not (self.insecure_set or self.invalid_set)
+        return self._allowlists[key]
+
     def _analyze_and_report(self, pattern, case_sensitive, name, directive):
         if not self._analyze(pattern, case_sensitive, name):
             return
@@ -384,15 +397,21 @@ class origins(Plugin):
     def _allows_credentials(self, node):
         """True when `Access-Control-Allow-Credentials: true` is also set on a response `node`
         adds its header to: in its block or any block below it that still inherits `node`,
-        by the `add_header` list in effect there or the last headers-more command for it."""
+        by the `add_header` list in effect there or the headers-more commands that decide it."""
         for block in self._blocks_below(node.parent):
             headers = resolve_inherited_list(block, "add_header", "add_header_inherit")
             more = self._more_headers(block)
             if node not in headers and node not in more:
                 continue
-            values = [value for _, value in self._header_directives(headers, "access-control-allow-credentials")]
-            more_values = [value for _, value in self._header_directives(more, "access-control-allow-credentials")]
-            if any(value.strip().strip("\"'") == "true" for value in values + more_values[-1:]):
+            if node in more and all(
+                node is not directive for directive, _ in self._deciding(more, "access-control-allow-origin")
+            ):
+                continue
+            credentials = [
+                *self._header_directives(headers, "access-control-allow-credentials"),
+                *self._deciding(more, "access-control-allow-credentials"),
+            ]
+            if any(value.strip().strip("\"'") == "true" for _, value in credentials):
                 return True
         return False
 
@@ -408,6 +427,17 @@ class origins(Plugin):
         ]
 
     @classmethod
+    def _deciding(cls, more, header):
+        """(directive, value) for the last headers-more command that always applies to `header`,
+        and for later ones with an option such as `-s` or `-t`, which may not apply."""
+        result = []
+        for directive, value in cls._header_directives(more, header):
+            if not any(arg.startswith("-") for arg in directive.args):
+                result = []
+            result.append((directive, value))
+        return result
+
+    @classmethod
     def _blocks_below(cls, block):
         yield block
         for child in block.children:
@@ -415,14 +445,21 @@ class origins(Plugin):
                 yield from cls._blocks_below(child)
 
     def _has_origin_allowlist(self, directive):
+        return (
+            self._in_origin_if(directive)
+            or any(parent.name == "if" and self._flag_excludes_untrusted(parent) for parent in directive.parents)
+            or self._has_origin_guard(directive)
+        )
+
+    def _in_origin_if(self, directive):
+        """Inside an `if` that only an allowlisted Origin enters."""
         for parent in directive.parents:
             if parent.name != "if" or not self._is_origin_reflection(parent.variable or ""):
                 continue
             # Positive regex guards that pass audit()'s checks restrict reflection
             # to an allowlist; negative matches and unrelated conditions do not.
             if parent.operand in ("~", "~*"):
-                analyzed = self._analyze(parent.value, parent.operand == "~", "origin")
-                if analyzed and not (self.insecure_set or self.invalid_set):
+                if self._is_allowlist(parent.value, parent.operand == "~"):
                     return True
             if (
                 parent.operand == "="
@@ -430,7 +467,35 @@ class origins(Plugin):
                 and "$" not in parent.value
             ):
                 return True
-        return self._has_origin_guard(directive)
+        return False
+
+    def _flag_excludes_untrusted(self, block):
+        """An `if` on a flag whose value for an untrusted Origin, assigned by `set` or a map, fails the condition."""
+        name = bare_variable_name(block.variable)
+        if block.operand not in (None, "=", "!="):
+            return False
+        if name not in self._set_names:
+            return self._origin_map_decides(block, enters=False)
+        if name in self._other_names:
+            return False
+        scopes = list(block.parents)
+        server = next((scope for scope in scopes if scope.name == "server"), self._root)
+        first = server.find("set", flat=True)
+        last = [sd for scope in reversed(scopes[:scopes.index(server)]) for sd in scope.find("set", flat=True)]
+        between = [sd for sd in server.find_recursive("set") if all(sd is not own for own in first + last)]
+        location = next((scope for scope in scopes if scope.name == "location"), None)
+        if location is not None and name in self._replaced(location, block):
+            between = []
+        sets = [sd for sd in first + between + last if isinstance(sd, SetDirective) and sd.variable == name]
+        values = {""}
+        for sd in sets:
+            if self._in_origin_if(sd):
+                continue
+            values |= {EXTRACT_RE.sub(lambda m: value if m[1].strip("{}").lower() == name else m[0], sd.value)
+                       for value in values}
+            if sum(map(len, values)) > self.MAX_FLAG_LENGTH or any("$" in value for value in values):
+                return False
+        return all(block.enters(value) is False for value in values)
 
     def _has_origin_guard(self, directive):
         """An `if` in the serving location or its server that returns an error for every origin outside an allowlist."""
@@ -441,47 +506,104 @@ class origins(Plugin):
         for scope in filter(None, scopes):
             if scope.name == "location" and scope.find_recursive("location"):
                 continue
+            unseen = scope.name == "server" and scopes[0] is not None and not self._named_error_page(scope)
             for block in scope.children:
                 returns = block.find("return") if block.name == "if" else []
-                if not returns or not block.variable or not is_error_return(returns[0]):
-                    continue
-                if not self._is_origin_reflection(block.variable):
-                    if self._origin_flag_rejects(block):
-                        return True
-                    continue
-                if block.operand in ("!~", "!~*"):
-                    analyzed = self._analyze(block.value, block.operand == "!~", "origin")
-                    if analyzed and not (self.insecure_set or self.invalid_set):
-                        return True
-                if (
-                    block.operand == "!="
-                    and block.value.startswith(("http://", "https://"))
-                    and "$" not in block.value
-                ):
+                if returns and is_error_return(returns[0]) and self._untrusted_enters(block):
                     return True
+                steps = [step for step in self._steps(block) if not (unseen and self._answers(step))]
+                if any(map(self._ends_rewrite, steps)):
+                    break
         return False
 
-    def _origin_flag_rejects(self, block):
-        """`if ($flag = X) { return .. }` where `$flag` is a map of $http_origin whose `default`
-        is X and whose regex keys pass the checks."""
-        if block.operand not in ("=", "!="):
+    @staticmethod
+    def _steps(node):
+        return node.children if node.name == "if" else [node]
+
+    @staticmethod
+    def _named_error_page(server):
+        """Whether an `error_page` in effect at `server` level sends a response to a named location."""
+        return any(
+            error_page.args[-1].startswith("@")
+            for scope in (server, *server.parents)
+            for error_page in scope.find("error_page")
+        )
+
+    @staticmethod
+    def _answers(directive):
+        """A `return` or redirecting `rewrite` that answers the request without an error."""
+        if directive.name == "rewrite":
+            return directive.redirects
+        return directive.name == "return" and not is_error_return(directive)
+
+    @classmethod
+    def _ends_rewrite(cls, directive):
+        """A directive that can keep a request from the rest of its block without answering it with an error."""
+        if directive.name == "rewrite":
+            return directive.stops_processing
+        return directive.name == "break" or cls._answers(directive)
+
+    def _untrusted_enters(self, block):
+        """An `if` that every Origin outside an allowlist enters."""
+        if not self._is_origin_reflection(block.variable or ""):
+            return self._origin_map_decides(block, enters=True)
+        if block.operand in ("!~", "!~*"):
+            return self._is_allowlist(block.value, block.operand == "!~")
+        return block.operand == "!=" and block.value.startswith(("http://", "https://")) and "$" not in block.value
+
+    def _cleared_for_untrusted(self, sd):
+        """A `set` whose value an `if` further down the same block replaces with a literal for every untrusted
+        Origin, with nothing in between that ends the rewrite phase early."""
+        siblings = sd.parent.children
+        for block in siblings[siblings.index(sd) + 1:]:
+            clears = block.name == "if" and self._untrusted_enters(block)
+            for step in self._steps(block):
+                if clears and isinstance(step, SetDirective) and step.variable == sd.variable:
+                    return "$" not in step.value
+                if self._ends_rewrite(step):
+                    return False
+        return False
+
+    @staticmethod
+    def _assigned_names(root):
+        """Names of the variables that `set` assigns, and of those anything else provides."""
+        by_set, other = set(), set()
+        pending = [root]
+        while pending:
+            for node in pending.pop().children:
+                if node.is_block:
+                    pending.append(node)
+                if isinstance(node, SetDirective):
+                    by_set.add(node.variable)
+                elif node.name.startswith("set_") and node.args:
+                    other.add(node.args[0].lstrip("$").lower())
+                elif node.provide_variables and not isinstance(node, RootDirective):
+                    try:
+                        other.update(str(variable.name).lower() for variable in node.variables)
+                    except PARSE_ERRORS:
+                        continue
+        return by_set, other
+
+    def _origin_map_decides(self, block, enters):
+        """`if ($flag)`, `=` or `!=` where `$flag` is a map of $http_origin whose `default` enters the block,
+        or skips it when `enters` is False, and whose regex keys with the opposite outcome pass the checks."""
+        name = bare_variable_name(block.variable)
+        if block.operand not in (None, "=", "!=") or name in self._set_names:
             return False
 
-        def rejects(value):
-            return (value.strip("\"'") == block.value) == (block.operand == "=")
+        def for_untrusted(value):
+            return "$" not in value and block.enters(value.strip("\"'")) is enters
 
-        name = bare_variable_name(block.variable)
         for mb in self._root.find_recursive("map"):
             if not isinstance(mb, MapBlock) or mb.variable != name or not self._is_origin_reflection(mb.source):
                 continue
             entries = mb.entries
-            if not rejects(next((md.dest_val for md in entries if md.src_val == "default"), "")):
+            if not for_untrusted(next((md.dest_val for md in entries if md.src_val == "default"), "")):
                 return False
             for md in entries:
-                if not md.is_regex or rejects(md.dest_val):
+                if not md.is_regex or for_untrusted(md.dest_val):
                     continue
-                analyzed = self._analyze(md.regex.source, md.regex.case_sensitive, "origin")
-                if not analyzed or self.insecure_set or self.invalid_set:
+                if not self._is_allowlist(md.regex.source, md.regex.case_sensitive):
                     return False
             return True
         return False
@@ -498,13 +620,27 @@ class origins(Plugin):
                 if name == header or (wildcard and name.endswith("*") and header.startswith(name[:-1])):
                     yield node, value
 
-    @staticmethod
-    def _sets_in_scope(root, node):
+    def _replaced(self, location, until=None):
+        """Variables that a `set` of `location` always replaces, before `until` or anything that can end
+        the rewrite phase, with a value that does not depend on the old one."""
+        names = set()
+        for child in location.children:
+            if child is until or any(map(self._ends_rewrite, self._steps(child))):
+                break
+            if isinstance(child, SetDirective) and child.variable not in (
+                match[1].strip("{}").lower() for match in EXTRACT_RE.finditer(child.value)
+            ):
+                names.add(child.variable)
+        return names
+
+    def _sets_in_scope(self, root, node):
         """`set` directives that can run for a request the header directive `node` applies to.
 
         Inside a location: the location chain and the enclosing server, flattened
-        through `if` blocks. At server level: every `set` in that server, since the
-        header is inherited into its locations. Above that: the whole configuration.
+        through `if` blocks, and those of the server's other locations, whose values
+        an internal redirect keeps, unless the location replaces the variable.
+        At server level: every `set` in that server, since the header is inherited
+        into its locations. Above that: the whole configuration.
         """
         chain = []
         server = None
@@ -516,7 +652,9 @@ class origins(Plugin):
         if server is None:
             scope = root.find_recursive("set")
         elif any(block.name == "location" for block in chain):
-            scope = (sd for block in chain for sd in block.find("set", flat=True))
+            replaced = self._replaced(next(block for block in chain if block.name == "location"))
+            scope = [sd for block in chain for sd in block.find("set", flat=True)]
+            scope += [sd for sd in server.find_recursive("set") if getattr(sd, "variable", None) not in replaced]
         else:
             scope = server.find_recursive("set")
         return list({id(sd): sd for sd in scope if isinstance(sd, SetDirective)}.values())
@@ -553,12 +691,14 @@ class origins(Plugin):
         literal = {md.src_val.lower(): md for md in mb.entries if not md.is_regex}
         return literal.get(key.lower(), literal.get("default"))
 
-    def _origin_assignments(self, root, sets, name):
+    def _origin_assignments(self, root, sets, name, header_variable):
         """Unguarded `set $name ...` directives, `default` entries of maps keyed on $http_origin,
         the entry an untrusted Origin selects in a map keyed on such a map's variable, and
         every entry of maps keyed on variables unrelated to the Origin."""
         for sd in sets:
             if sd.variable != name or self._has_origin_allowlist(sd):
+                continue
+            if name == header_variable and self._cleared_for_untrusted(sd):
                 continue
             yield sd, sd.value
         maps = [mb for mb in root.find_recursive("map") if isinstance(mb, MapBlock)]
@@ -590,6 +730,7 @@ class origins(Plugin):
     def post_audit(self, root):
         """Analyze CORS allowlists: map/set $http_origin -> $var; add_header Access-Control-Allow-Origin $var"""
         self._root = root
+        self._set_names, self._other_names = self._assigned_names(root)
         cors_variables = set()
         headers = root.find_recursive("add_header") + root.find_recursive("more_set_headers")
         for node, value in self._header_directives(headers, "access-control-allow-origin"):
@@ -613,7 +754,7 @@ class origins(Plugin):
             # followed through chains of bare-variable set/map-default hops
             sets = self._sets_in_scope(root, node)
             for hops, assigned in resolve_variable_chain(
-                dest_var, lambda name: self._origin_assignments(root, sets, name)
+                dest_var, lambda name: self._origin_assignments(root, sets, name, dest_var)
             ):
                 cors_variables.add(bare_variable_name(assigned))
                 if self._is_origin_reflection(assigned.strip().strip("\"'")):
