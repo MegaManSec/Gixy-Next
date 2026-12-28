@@ -1,10 +1,10 @@
+import functools
 import ipaddress
 import pathlib
 import re
 from collections import deque
 
 import gixy.core.sre_parse.sre_parse as sre_parse
-import tldextract
 
 from gixy.core.regexp import ANCHORS_BEGIN, PARSE_ERRORS, Regexp
 
@@ -16,11 +16,6 @@ IMPLICIT_LISTEN_SOCKET = "*:80"
 _UPPERCASE_RE = re.compile(r"[A-Z]")
 _BARE_VARIABLE_RE = re.compile(r"\$(?:([a-z_][a-z0-9_]*)|\{([a-z_][a-z0-9_]*)\})", re.IGNORECASE)
 _SUFFIX_LIST = pathlib.Path(__file__).resolve().with_name("public_suffix_list.dat")
-_EXTRACT = tldextract.TLDExtract(
-    include_psl_private_domains=True,
-    suffix_list_urls=(_SUFFIX_LIST.as_uri(),) if _SUFFIX_LIST.is_file() else (),
-    cache_dir=None,
-)
 HOST_PROBES = "b1"
 
 
@@ -226,13 +221,24 @@ def regex_arguments(directive):
             yield args[0][1:], True
 
 
+@functools.cache
+def _extractor():
+    import tldextract
+
+    return tldextract.TLDExtract(
+        include_psl_private_domains=True,
+        suffix_list_urls=(_SUFFIX_LIST.as_uri(),) if _SUFFIX_LIST.is_file() else (),
+        cache_dir=None,
+    )
+
+
 def is_public_host(host):
     """Whether a host is on the public internet: a global address, or a name in the public DNS. A name
     under no public suffix (`intranet`, `nas.local`) or under the special-use `onion` or `home.arpa` is not."""
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return _EXTRACT(host.rstrip(".").lower()).suffix not in ("", "onion", "home.arpa")
+        return _extractor()(host.rstrip(".").lower()).suffix not in ("", "onion", "home.arpa")
     return (getattr(address, "ipv4_mapped", None) or address).is_global
 
 
@@ -241,7 +247,7 @@ def registrable_domain(name):
     suffixes such as `github.io` counted; the whole name when its last label is on no list, since
     nothing then says where registration starts."""
     name = name.strip(".").lower()
-    return _EXTRACT(name).top_domain_under_public_suffix or name
+    return _extractor()(name).top_domain_under_public_suffix or name
 
 
 def _class_probes(seq):
