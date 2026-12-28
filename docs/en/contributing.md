@@ -54,6 +54,8 @@ Submitting obviously broken or careless changes will be treated as careless work
 
 The browser scanner pins the packages Pyodide does not provide in `docs/extra/gixy-scan.js`, and a test keeps them equal to `requirements.txt`. `docs/requirements.txt` locks the docs build and `requirements-build.txt` locks the tools that build the PyPI distributions and the Docker image, both with hashes; after changing a `.in` file, regenerate its lock with the command in the lock's header.
 
+`gixy/core/public_suffix_list.dat` is a copy of the [Public Suffix List](https://publicsuffix.org/), so a scan never downloads it. Refresh it in the pull request that bumps the version: `curl -fsSL https://publicsuffix.org/list/public_suffix_list.dat -o gixy/core/public_suffix_list.dat`.
+
 A release must be the next patch, minor or major version after the previous `X.Y.Z` tag, so never delete the tag of a published release.
 
 ## AI / LLM Tooling Usage Policy

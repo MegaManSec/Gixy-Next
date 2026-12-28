@@ -1,4 +1,5 @@
 import ipaddress
+import pathlib
 import re
 from collections import deque
 
@@ -14,7 +15,12 @@ IMPLICIT_LISTEN_SOCKET = "*:80"
 
 _UPPERCASE_RE = re.compile(r"[A-Z]")
 _BARE_VARIABLE_RE = re.compile(r"\$(?:([a-z_][a-z0-9_]*)|\{([a-z_][a-z0-9_]*)\})", re.IGNORECASE)
-_EXTRACT = tldextract.TLDExtract(include_psl_private_domains=True, suffix_list_urls=(), cache_dir=None)
+_SUFFIX_LIST = pathlib.Path(__file__).resolve().with_name("public_suffix_list.dat")
+_EXTRACT = tldextract.TLDExtract(
+    include_psl_private_domains=True,
+    suffix_list_urls=(_SUFFIX_LIST.as_uri(),) if _SUFFIX_LIST.is_file() else (),
+    cache_dir=None,
+)
 HOST_PROBES = "b1"
 
 
