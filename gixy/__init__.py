@@ -2,7 +2,7 @@
 
 from gixy.core import severity
 
-version = "0.13.1"
+version = "0.14.0"
 
 STDIN_ARG = "-"
 STDIN_NAME = "<stdin>"
