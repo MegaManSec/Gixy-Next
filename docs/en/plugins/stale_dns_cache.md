@@ -120,8 +120,8 @@ http {
 
 ## How severity is determined
 
-- **LOW**: the hostname has no registrable suffix, for example `backend` or `service.namespace`.
-- **MEDIUM**: the hostname has a registrable suffix, for example `api.example.com`. Such names are often backed by load balancers or CDNs whose addresses change.
+- **LOW**: the hostname is not in the public DNS, for example `backend`, `service.namespace` or `nas.home.arpa`.
+- **MEDIUM**: the hostname is in the public DNS, for example `api.example.com`. Such names are often backed by load balancers or CDNs whose addresses change.
 - **MEDIUM**: runtime re-resolution is configured (a variable in `proxy_pass`, or `server ... resolve`) but no `resolver` is set, so proxying does not work at all.
 
 ## Additional notes

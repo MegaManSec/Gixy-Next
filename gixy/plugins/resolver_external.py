@@ -1,4 +1,5 @@
 import gixy
+from gixy.core.utils import is_public_host
 from gixy.plugins.plugin import Plugin
 
 
@@ -17,7 +18,7 @@ class resolver_external(Plugin):
     directives = ["resolver"]
 
     def audit(self, directive):
-        bad_nameservers = directive.get_external_nameservers()
+        bad_nameservers = [address for address in directive.addresses if is_public_host(self._host(address))]
         if bad_nameservers:
             self.add_issue(
                 directive=directive,
@@ -25,3 +26,12 @@ class resolver_external(Plugin):
                     dns_servers=", ".join(bad_nameservers)
                 ),
             )
+
+    @staticmethod
+    def _host(address):
+        """The address or name of a nameserver, without brackets or port."""
+        if address.startswith("[") and "]" in address:
+            return address.split("]", 1)[0][1:]
+        if address.count(":") == 1:
+            return address.rsplit(":", 1)[0]
+        return address

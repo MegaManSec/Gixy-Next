@@ -2,13 +2,10 @@ import ipaddress
 import re
 from functools import cached_property
 
-import tldextract
-
 from gixy.core.exceptions import MalformedDirective
 from gixy.core.regexp import Regexp
 from gixy.core.variable import Variable, subject_boundary
 
-_TLD = tldextract.TLDExtract(include_psl_private_domains=False, suffix_list_urls=(), cache_dir=None)
 
 # Sentinel distinguishing "no default supplied" from an explicit default of None
 # in Directive.arg().
@@ -431,37 +428,6 @@ class ResolverDirective(Directive):
 
     nginx_name = "resolver"
 
-    @cached_property
-    def _external_nameservers(self):
-        external_nameservers = []
-        suffix_cache = {}
-        for addr in self.addresses:
-            ip_candidate = addr
-            if addr.startswith("[") and "]" in addr:
-                ip_candidate = addr.split("]", 1)[0][1:]  # [::1]:53 -> ::1
-            elif addr.count(":") == 1:
-                ip_candidate = addr.rsplit(":", 1)[
-                    0
-                ]  # 1.2.3.4:53 -> 1.2.3.4 (or name:53 -> name)
-
-            try:
-                ip = ipaddress.ip_address(ip_candidate)  # is it even an ip address?
-            except ValueError:
-                host = ip_candidate.rstrip(".")  # example.com. -> example.com
-                suffix = suffix_cache.get(host)
-                if suffix is None:
-                    suffix = _TLD(host).suffix
-                    suffix_cache[host] = suffix
-                if not suffix:
-                    continue  # Non-registerable hostname
-                external_nameservers.append(addr)
-                continue
-
-            ip = getattr(ip, "ipv4_mapped", None) or ip
-            if ip.is_global:
-                external_nameservers.append(addr)
-        return external_nameservers
-
     def __init__(self, name, args):
         super().__init__(name, args)
         addresses = []
@@ -470,10 +436,6 @@ class ResolverDirective(Directive):
                 continue
             addresses.append(arg)
         self.addresses = addresses
-
-    def get_external_nameservers(self):
-        """Get a list of external nameservers used by the resolver directive"""
-        return self._external_nameservers
 
 
 class MapDirective(Directive):
