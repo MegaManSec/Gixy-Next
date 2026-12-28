@@ -11,9 +11,10 @@ This plugin flags a `return` or `rewrite` that redirects to an `http://` URL in 
 
 It does not report:
 
-- redirects that only plain HTTP requests reach, such as those inside `if ($scheme = http)` or after `if ($https) { return https://...; }`;
+- redirects that only plain HTTP requests reach, such as those inside `if ($scheme = http)`, `if ($ssl_protocol = "")` or after `if ($https) { return https://...; }`;
 - `$scheme://` targets, which keep the client's protocol;
-- `localhost`, loopback addresses and `.onion` hosts.
+- targets that are not on the public internet: `localhost`, private and loopback addresses, `.onion`, and names outside the public DNS such as `intranet`, `printer.local` or `nas.home.arpa`;
+- redirects of `/.well-known/acme-challenge/`, which a CA requests over plain HTTP.
 
 ## Why this is a problem
 

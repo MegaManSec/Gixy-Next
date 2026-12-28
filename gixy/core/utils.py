@@ -220,6 +220,16 @@ def regex_arguments(directive):
             yield args[0][1:], True
 
 
+def is_public_host(host):
+    """Whether a host is on the public internet: a global address, or a name in the public DNS. A name
+    under no public suffix (`intranet`, `nas.local`) or under the special-use `onion` or `home.arpa` is not."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return _EXTRACT(host.rstrip(".").lower()).suffix not in ("", "onion", "home.arpa")
+    return (getattr(address, "ipv4_mapped", None) or address).is_global
+
+
 def registrable_domain(name):
     """`example.co.uk` for `www.example.co.uk`, lowercased, with the public suffix list's private
     suffixes such as `github.io` counted; the whole name when its last label is on no list, since

@@ -4,6 +4,7 @@ import gixy
 from gixy.core.utils import (
     bare_variable_name,
     enclosing_module,
+    is_public_host,
     is_tls_listen,
     split_address_port,
     tls_sockets,
@@ -28,10 +29,12 @@ class https_downgrade_redirect(Plugin):
     )
     help_url = "https://gixy.io/plugins/https_downgrade_redirect/"
     directives = ["server"]
-    LOCAL_HOST = r"(?:(?:[\w.-]+\.)?localhost|127\.[\d.]+|\[::1\]|[\w.-]+\.onion)"
-    PLAIN_HTTP_RE = re.compile(
-        r"http://(?!" + LOCAL_HOST + r"(?::\d+)?(?:[/?#]|\$\{?(?:request_|document_)?uri\b|$))", re.IGNORECASE
+    HOST_RE = re.compile(
+        r"http://(?:\[([\da-f:.]+)\]|([\w.-]+))(?::\d+)?(?:[/?#]|\$\{?(?:request_|document_)?uri\b|$)", re.IGNORECASE
     )
+    ACME_RE = re.compile(r"\^?/\\?\.well-known/acme-challenge\b")
+    # set for every TLS connection
+    TLS_ONLY = ("ssl_protocol", "ssl_cipher")
     MATCH_ALL_RE = re.compile(r"\^?/?(?:\(?\.\*\)?\$?)?")
 
     def __init__(self, config):
@@ -59,17 +62,34 @@ class https_downgrade_redirect(Plugin):
     def _reached(self, server, port):
         """Yield the redirects to `http://` that an HTTPS request to `port` can reach."""
         tls = {"scheme": "https", "https": "on", "server_port": port and str(port)}
+        tls.update(dict.fromkeys(self.TLS_ONLY, "set"))
         last = yield from self._run(server, tls)
         if last is None or not (last.name == "return" or last.name == "rewrite" and last.redirects):
             for location in server.find_all_contexts_of_type("location"):
                 yield from self._run(location, tls)
+
+    def _downgrades(self, directive):
+        """Whether a `return` or `rewrite` redirects to `http://` on a public host, other than for an ACME
+        HTTP-01 challenge, which the CA requests over plain HTTP."""
+        target = directive.redirect_target or ""
+        if not target.lower().startswith("http://"):
+            return False
+        host = self.HOST_RE.match(target)
+        if host and not is_public_host((host[1] or host[2]).rstrip(".")):
+            return False
+        if directive.name == "rewrite" and self.ACME_RE.match(directive.pattern):
+            return False
+        return not any(parent.name == "location" and self.ACME_RE.match(parent.path) for parent in directive.parents)
 
     def _run(self, block, tls):
         """Yield the redirects to `http://` among the rewrite directives of `block`, in the order NGINX
         runs them; returns the directive that always ends them, or None."""
         for child in block.children:
             if child.name == "if":
-                value = tls.get(bare_variable_name(child.variable))
+                name = bare_variable_name(child.variable)
+                value = tls.get(name)
+                if name in self.TLS_ONLY and child.operand and (child.is_regex or child.value):
+                    value = None
                 entered = None if value is None else child.enters(value)
                 if entered is False:
                     continue
@@ -79,7 +99,7 @@ class https_downgrade_redirect(Plugin):
             elif child.name == "break":
                 return child
             elif child.name in ("return", "rewrite"):
-                if self.PLAIN_HTTP_RE.match(child.redirect_target or ""):
+                if self._downgrades(child):
                     yield child
                 if child.name == "return" or child.stops_processing and self.MATCH_ALL_RE.fullmatch(child.pattern):
                     return child

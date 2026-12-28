@@ -122,7 +122,7 @@ To skip a check for one directive, put a comment on the line above it or at the 
 
 ```nginx
 # gixy: skip=https_downgrade_redirect
-return 301 http://legacy.example$request_uri;
+return 301 http://legacy.example.com$request_uri;
 ```
 
 ## Output formats
