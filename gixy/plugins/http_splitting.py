@@ -100,16 +100,11 @@ def _captured_from_uri(var):
     return provider.name == "if" and provider.variable in ("$uri", "$document_uri")
 
 
-# ngx_http_send_response() puts the value in Location for these statuses only;
-# for every other status it is the response body.
-REDIRECT_STATUSES = ("301", "302", "303", "307", "308")
-
-
 def _get_values(directive):
     if directive.name == "proxy_pass" and len(directive.args) >= 1:
         values = [directive.args[0]]
     elif directive.name == "return":
-        values = [_get_return_location(directive)]
+        values = [directive.redirect_target]
     elif directive.name == "rewrite":
         values = [_get_rewrite_target(directive)]
     elif directive.name == "error_page":
@@ -121,15 +116,6 @@ def _get_values(directive):
     else:
         values = []
     return [value for value in values if value]
-
-
-def _get_return_location(directive):
-    args = directive.args
-    if len(args) == 1:
-        return args[0] if args[0].startswith(REDIRECT_PREFIXES) else None
-    if len(args) >= 2 and args[0] in REDIRECT_STATUSES:
-        return args[1]
-    return None
 
 
 def _get_rewrite_target(directive):

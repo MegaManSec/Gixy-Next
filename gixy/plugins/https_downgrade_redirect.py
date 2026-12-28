@@ -28,10 +28,11 @@ class https_downgrade_redirect(Plugin):
     )
     help_url = "https://gixy.io/plugins/https_downgrade_redirect/"
     directives = ["server"]
-    REDIRECT_STATUSES = ("301", "302", "303", "307", "308")
+    LOCAL_HOST = r"(?:(?:[\w.-]+\.)?localhost|127\.[\d.]+|\[::1\]|[\w.-]+\.onion)"
     PLAIN_HTTP_RE = re.compile(
-        r"http://(?!(?:localhost|127\.[\d.]+|\[::1\]|[^/:?#]+\.onion)(?:[:/?#$]|$))", re.IGNORECASE
+        r"http://(?!" + LOCAL_HOST + r"(?::\d+)?(?:[/?#]|\$\{?(?:request_|document_)?uri\b|$))", re.IGNORECASE
     )
+    MATCH_ALL_RE = re.compile(r"\^?/?(?:\(?\.\*\)?\$?)?")
 
     def __init__(self, config):
         super().__init__(config)
@@ -45,49 +46,41 @@ class https_downgrade_redirect(Plugin):
             return
         if self._tls_sockets is None:
             root = list(directive.parents)[-1]
-            self._tls_sockets = tls_sockets(list(root.find_all_contexts_of_type("server")))
+            self._tls_sockets = tls_sockets(root.find_all_contexts_of_type("server"))
         listens = [listen for listen in directive.find("listen") if is_tls_listen(listen, self._tls_sockets)]
-        if not listens:
-            return
-        tls_values = {
-            "scheme": ["https"],
-            "https": ["on"],
-            "server_port": [str(split_address_port(listen.args[0])[1]) for listen in listens],
-        }
-        for redirect in self._downgrades(directive, tls_values):
+        ports = dict.fromkeys(split_address_port(listen.args[0])[1] for listen in listens)
+        redirects = dict.fromkeys(redirect for port in ports for redirect in self._reached(directive, port))
+        for redirect in redirects:
             self.add_issue(
                 directive=[listens[0], redirect],
                 reason="An HTTPS request to this server can be redirected to a plain `http://` URL.",
             )
 
-    def _downgrades(self, block, tls_values):
-        """Yield the redirects to `http://` that an HTTPS request can reach in `block`, in the order
-        NGINX runs them; returns True when no HTTPS request gets past the block's own directives."""
+    def _reached(self, server, port):
+        """Yield the redirects to `http://` that an HTTPS request to `port` can reach."""
+        tls = {"scheme": "https", "https": "on", "server_port": port and str(port)}
+        last = yield from self._run(server, tls)
+        if last is None or not (last.name == "return" or last.name == "rewrite" and last.redirects):
+            for location in server.find_all_contexts_of_type("location"):
+                yield from self._run(location, tls)
+
+    def _run(self, block, tls):
+        """Yield the redirects to `http://` among the rewrite directives of `block`, in the order NGINX
+        runs them; returns the directive that always ends them, or None."""
         for child in block.children:
             if child.name == "if":
-                values = tls_values.get(bare_variable_name(child.variable))
-                if values and not any(self._enters(child, value) for value in values):
+                value = tls.get(bare_variable_name(child.variable))
+                entered = None if value is None else child.enters(value)
+                if entered is False:
                     continue
-                answered = yield from self._downgrades(child, tls_values)
-                if answered and values:
-                    return True
-            elif child.name == "return":
-                if self._is_redirect(child) and self.PLAIN_HTTP_RE.match(child.args[-1]):
-                    yield child
-                return True
+                last = yield from self._run(child, tls)
+                if last and entered:
+                    return last
             elif child.name == "break":
-                return True
-            elif child.name == "rewrite" and child.redirects and self.PLAIN_HTTP_RE.match(child.replace):
-                yield child
-        for location in block.find("location"):
-            yield from self._downgrades(location, tls_values)
-        return False
-
-    @classmethod
-    def _is_redirect(cls, directive):
-        return len(directive.args) == 1 or directive.args[0] in cls.REDIRECT_STATUSES
-
-    @staticmethod
-    def _enters(block, value):
-        """Whether `value` satisfies the condition of an `if`; a regular expression counts as not satisfied."""
-        return {None: True, "=": value == block.value, "!=": value != block.value}.get(block.operand, False)
+                return child
+            elif child.name in ("return", "rewrite"):
+                if self.PLAIN_HTTP_RE.match(child.redirect_target or ""):
+                    yield child
+                if child.name == "return" or child.stops_processing and self.MATCH_ALL_RE.fullmatch(child.pattern):
+                    return child
+        return None

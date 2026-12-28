@@ -11,7 +11,7 @@ This plugin flags a `return` or `rewrite` that redirects to an `http://` URL in 
 
 It does not report:
 
-- redirects that only plain HTTP requests reach, such as those inside `if ($scheme = http)` or after `if ($https) { return ...; }`;
+- redirects that only plain HTTP requests reach, such as those inside `if ($scheme = http)` or after `if ($https) { return https://...; }`;
 - `$scheme://` targets, which keep the client's protocol;
 - `localhost`, loopback addresses and `.onion` hosts.
 
@@ -45,5 +45,6 @@ server {
 
 ## Additional notes
 
-- NGINX runs `return`, `rewrite` and `if` in the order they are written, so an `if ($https)` placed after the redirect does not protect it.
+- NGINX runs the `return`, `rewrite` and `if` directives of the `server` block first, then those of the matched `location`, each in the order they are written. An `if ($https)` placed after the redirect does not protect it.
+- Conditions on other variables, including flags set from `$scheme`, are assumed to be reachable over HTTPS.
 - A server behind a load balancer that terminates TLS shows only plain HTTP in its configuration, so its redirects are not checked.
