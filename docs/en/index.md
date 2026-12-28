@@ -150,6 +150,13 @@ Or skip a few noisy checks with `--skips`:
 gixy --skips low_keepalive_requests,worker_rlimit_nofile_vs_connections
 ```
 
+To skip a check for one directive, put a comment on the line above it or at the end of its line. Above a block, it covers everything inside:
+
+```nginx
+# gixy: skip=https_downgrade_redirect
+return 301 http://legacy.example$request_uri;
+```
+
 To only report issues of a certain severity or higher, use the compounding `-l` flag:
 
 ```shell-session

@@ -71,6 +71,15 @@ def _check_regular_file(path):
         raise UnreadableFile("Cannot read {0}: not a regular file.".format(path))
 
 
+SKIP_COMMENT_RE = re.compile(r"gixy:\s*skip=([\w,\s]+)")
+
+
+def _skips(comment):
+    """Plugin names in a `# gixy: skip=name[,name]` comment."""
+    match = SKIP_COMMENT_RE.match(comment.get("text", ""))
+    return set(re.findall(r"\w+", match[1])) if match else set()
+
+
 class NginxParser(object):
     def __init__(self, cwd="", allow_includes=True):
         self.cwd = cwd
@@ -235,12 +244,21 @@ class NginxParser(object):
         return root
 
     def parse_block(self, parsed_block, parent):
+        pending, previous = set(), None
         for node in parsed_block:
             if not isinstance(node, dict):
                 continue
             parsed_type = node.get("kind")
-            if parsed_type == "comment" or parsed_type is None:
+            if parsed_type is None:
                 continue
+            if parsed_type == "comment":
+                pending = pending | _skips(node)
+                continue
+            if parsed_type == "inline_comment":
+                if previous is not None:
+                    previous.skips = previous.skips | _skips(node)
+                continue
+            skips, pending, previous = pending, set(), None
 
             if parsed_type == "unexpected":
                 message = 'Unexpected "{0}".'.format(node["text"])
@@ -327,6 +345,8 @@ class NginxParser(object):
                 # Set line number and file path
                 directive_inst.line = parsed_line
                 directive_inst.file = self.path_info
+                directive_inst.skips = skips
+                previous = directive_inst
                 parent.append(directive_inst)
 
     def _record_malformed(self, name, line, exc):

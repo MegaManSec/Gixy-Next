@@ -29,6 +29,9 @@ class Plugin(object):
     ):
         if not gixy.severity.is_acceptable(severity or self.severity, self.minimum_severity):
             return
+        directives = directive if isinstance(directive, (list, tuple)) else [directive]
+        if any(self.name in scope.skips for node in directives if node for scope in (node, *node.parents)):
+            return
         self._issues.append(
             Issue(
                 self,
