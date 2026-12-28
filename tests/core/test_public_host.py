@@ -1,6 +1,6 @@
 import pytest
 
-from gixy.core.utils import _EXTRACT, _SUFFIX_LIST, is_public_host
+from gixy.core.utils import _SUFFIX_LIST, _extractor, is_public_host
 
 
 @pytest.mark.parametrize(
@@ -33,4 +33,4 @@ def test_is_public_host(host, public):
 def test_names_are_looked_up_in_the_shipped_public_suffix_list():
     lines = _SUFFIX_LIST.read_text(encoding="utf-8").splitlines()
     shipped = {line.split()[0] for line in lines if line.strip() and not line.startswith("//")}
-    assert set(_EXTRACT.tlds) == shipped
+    assert set(_extractor().tlds) == shipped

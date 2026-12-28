@@ -1,10 +1,3 @@
-try:
-    import requests
-
-    _REQUESTS_AVAILABLE = True
-except Exception:
-    requests = None  # requests is optional; plugin will auto-skip without it
-    _REQUESTS_AVAILABLE = False
 import gixy
 from gixy.core.utils import regex_arguments
 from gixy.directives.directive import MapDirective
@@ -87,9 +80,6 @@ class regex_redos(Plugin):
             yield pattern, "i" if caseless else ""
 
     def audit(self, directive):
-        # If requests is not available, skip.
-        if not _REQUESTS_AVAILABLE:
-            return
         # If we have no ReDoS check URL, skip.
         if not self.redos_server:
             return
@@ -100,8 +90,10 @@ class regex_redos(Plugin):
     def _recheck(self, directive, regex_pattern, modifier):
         json_data = {"1": {"pattern": regex_pattern, "modifier": modifier}}
 
-        # Attempt to contact the ReDoS check server.
+        # Attempt to contact the ReDoS check server; requests is optional.
         try:
+            import requests
+
             response = requests.post(
                 self.redos_server,
                 json=json_data,
