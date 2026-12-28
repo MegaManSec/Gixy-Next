@@ -1,15 +1,12 @@
 import re
 
-import tldextract
-
 import gixy
 import gixy.core.builtin_variables as builtins
-from gixy.core.utils import PASS_DIRECTIVES, enclosing_module
+from gixy.core.utils import PASS_DIRECTIVES, enclosing_module, is_public_host
 from gixy.core.variable import compile_hash_entry, compile_script
 from gixy.directives.directive import MapDirective, is_ipv4, is_ipv6
 from gixy.plugins.plugin import Plugin
 
-_EXTRACT = tldextract.TLDExtract(include_psl_private_domains=True, suffix_list_urls=(), cache_dir=None)
 _UNIX_SOCKET_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?unix:", re.IGNORECASE)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -37,7 +34,6 @@ class stale_dns_cache(Plugin):
 
     def __init__(self, config):
         super(stale_dns_cache, self).__init__(config)
-        self.extract = _EXTRACT
         self.parse_uri_re = re.compile(
             r"^(?P<scheme>[a-z][a-z0-9+.-]*://)?(?P<host>\[[0-9a-fA-F:.]+\]|[^/?#:]+)(?::(?P<port>[0-9]+))?",
             re.IGNORECASE,
@@ -53,6 +49,11 @@ class stale_dns_cache(Plugin):
             return False
         host = host.lower().rstrip(".")
         return not startup or (host not in ("localhost", "ip6-localhost") and not host.endswith(".localhost"))
+
+    def _public(self, target):
+        """Whether `target` names a host in the public DNS."""
+        url = self.parse_uri_re.match(target or "")
+        return bool(url) and self._needs_dns(target) and is_public_host(url.group("host"))
 
     def _targets(self, script, seen=(), top=False):
         targets = [""]
@@ -175,10 +176,8 @@ class stale_dns_cache(Plugin):
                     found_bad_server = True
                     upstream_directives.append(child)
 
-                    if self.extract(child.arg(0)).suffix:
-                        severity = (
-                            gixy.severity.MEDIUM
-                        )  # Registerable suffix (one way or another)
+                    if self._public(child.arg(0)):
+                        severity = gixy.severity.MEDIUM
 
         if (
             not found_upstream and "$" in proxy_target
@@ -193,7 +192,7 @@ class stale_dns_cache(Plugin):
                     shared.setdefault(group, target)
             for group, target in shared.items():
                 self.add_issue(
-                    severity=gixy.severity.MEDIUM if self.extract(target).suffix else self.severity,
+                    severity=gixy.severity.MEDIUM if self._public(target) else self.severity,
                     directive=[directive, group],
                     reason=(
                         "`{} {}` names the same host and port without variables, so nginx sends this {} "
@@ -216,9 +215,7 @@ class stale_dns_cache(Plugin):
             return
 
         if not found_upstream:
-            if any(
-                target and self.extract(target).suffix for target in targets
-            ):  # Registerable suffix (one way or another)
+            if any(map(self._public, targets)):
                 severity = gixy.severity.MEDIUM
 
         if resolver:

@@ -37,4 +37,4 @@ resolver_timeout 5s;
 ## Additional notes
 
 - Loopback, private, link-local and shared (`100.64.0.0/10`, used by Tailscale's `100.100.100.100`) addresses are not reported. An IPv4-mapped address such as `[::ffff:10.0.0.1]` is judged by its IPv4 address.
-- Hostnames without a public suffix, such as `localhost` or `dns.internal`, are not reported.
+- Hostnames outside the public DNS, such as `localhost`, `dns.internal` or `dns.home.arpa`, are not reported.

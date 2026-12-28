@@ -101,3 +101,18 @@ def test_map_and_geo_keys_named_like_a_pass_directive_create_no_group():
         "server { location / { set $h api.example.com; proxy_pass http://$h:8080; } } }"
     )
     assert _shared(config) == []
+
+
+@pytest.mark.parametrize("host,severity", [
+    ("api.example.com", "MEDIUM"),
+    ("app.github.io:8080", "MEDIUM"),
+    ("backend", "LOW"),
+    ("nas.local", "LOW"),
+    ("nas.home.arpa", "LOW"),
+])
+def test_only_a_name_in_the_public_dns_is_medium(host, severity):
+    for config in (
+        "location / { proxy_pass http://%s; }" % host,
+        "upstream u { server %s; } server { location / { proxy_pass http://u; } }" % host,
+    ):
+        assert [issue.severity or issue.plugin.severity for issue in _issues("http { %s }" % config)] == [severity]
