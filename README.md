@@ -95,6 +95,7 @@ Gixy-Next can detect a wide range of NGINX security and performance misconfigura
 - [[host_spoofing] Host header forgery](https://gixy.io/plugins/host_spoofing/)
 - [[http2_misdirected_request] Missing HTTP/2 misdirected-request safeguard](https://gixy.io/plugins/http2_misdirected_request/)
 - [[http_splitting] HTTP splitting (CRLF injection)](https://gixy.io/plugins/http_splitting/)
+- [[https_downgrade_redirect] HTTPS requests redirected to plain HTTP](https://gixy.io/plugins/https_downgrade_redirect/)
 - [[if_is_evil] `if` is evil when used in location context](https://gixy.io/plugins/if_is_evil/)
 - [[invalid_regex] Invalid regex capture groups](https://gixy.io/plugins/invalid_regex/)
 - [[low_keepalive_requests] Low `keepalive_requests`](https://gixy.io/plugins/low_keepalive_requests/)

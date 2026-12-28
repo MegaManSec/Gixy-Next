@@ -18,6 +18,9 @@ _MISSING = object()
 _BRACED_VARIABLE_RE = re.compile(r"\$\{\w+\}")
 
 REDIRECT_PREFIXES = ("http://", "https://", "$scheme")
+# ngx_http_send_response() puts the value in Location for these statuses only;
+# for every other status it is the response body.
+REDIRECT_STATUSES = ("301", "302", "303", "307", "308")
 
 
 def get_overrides():
@@ -346,6 +349,19 @@ class SetByLuaDirective(Directive):
         return [Variable(name=self.variable, provider=self, have_script=False)]
 
 
+class ReturnDirective(Directive):
+    nginx_name = "return"
+
+    @property
+    def redirect_target(self):
+        """The Location sent, or None when the response is not a redirect."""
+        if len(self.args) == 1:
+            return self.args[0] if self.args[0].startswith(REDIRECT_PREFIXES) else None
+        if len(self.args) >= 2 and self.args[0] in REDIRECT_STATUSES:
+            return self.args[1]
+        return None
+
+
 class RewriteDirective(Directive):
     nginx_name = "rewrite"
     provide_variables = True
@@ -365,6 +381,11 @@ class RewriteDirective(Directive):
     @property
     def redirects(self):
         return self.flag in ("redirect", "permanent") or self.replace.startswith(REDIRECT_PREFIXES)
+
+    @property
+    def redirect_target(self):
+        """The Location sent, or None when the replacement is not a redirect."""
+        return self.replace if self.redirects else None
 
     @property
     def stops_processing(self):
