@@ -1,3 +1,4 @@
+import re
 from functools import cached_property
 
 from gixy.core.exceptions import MalformedDirective
@@ -221,6 +222,22 @@ class IfBlock(Block):
     @property
     def is_regex(self):
         return self.operand and self.operand in ("~", "~*", "!~", "!~*")
+
+    def enters(self, value):
+        """Whether NGINX runs the block when the tested variable holds `value`; None when that is unknown."""
+        if self.variable is None:
+            return None
+        if self.operand is None:
+            return value not in ("", "0")
+        if self.is_regex:
+            try:
+                matched = re.search(self.value, value, re.IGNORECASE if self.operand.endswith("*") else 0)
+            except re.error:
+                return None
+            return bool(matched) != self.operand.startswith("!")
+        if "$" in self.value:
+            return None
+        return (value == self.value) == (self.operand == "=")
 
     @cached_property
     def variables(self):

@@ -83,9 +83,9 @@ if ($http_origin ~ "^https://trusted\.example$") {
 add_header Access-Control-Allow-Origin $cors always;
 ```
 
-A negative check whose `if` block returns an error status (4xx or 5xx, including 444), such as `if ($http_origin !~ "^https://trusted\.example$") { return 403; }` or `!=` against a fixed origin, also counts; a `return` of a 2xx or 3xx still answers the untrusted origin, so it does not. It must sit in the header's `server`, or in its `location` when that location has no nested locations, which would inherit the header but not the `if`. Other negative matches do not count as guards.
+A negative check whose `if` block returns an error status (4xx or 5xx, including 444), such as `if ($http_origin !~ "^https://trusted\.example$") { return 403; }` or `!=` against a fixed origin, also counts; a `return` of a 2xx or 3xx still answers the untrusted origin, so it does not. It must sit in the header's `server`, or in its `location` when that location has no nested locations, which would inherit the header but not the `if`, and before any `return`, `break` or `rewrite` that lets a request skip it. Other negative matches, and conditions on a variable that is not a `map` of `$http_origin`, do not count as guards.
 
-The Origin check may also set a flag that a later `if` tests, with `$flag`, `=` or `!=`: reflection inside that `if` is exempt when no untrusted origin can give the flag a passing value. The flag can come from a `map` keyed on `$http_origin` or from `set`:
+The Origin check may also set a flag that a later `if` tests, with `$flag`, `=` or `!=`: reflection inside that `if` is exempt when no untrusted origin can give the flag a passing value. The flag can come from a `map` keyed on `$http_origin` or from `set`, but not both. One assigned by `set` is assumed to be possibly empty, so `if ($cors != "no")` is still flagged:
 
 ```nginx
 # Not flagged: $cors is "yes" only for the allowlisted origin
@@ -97,9 +97,9 @@ if ($cors = "yes") {
 }
 ```
 
-A `set` that copies the Origin is exempt as well when a later `if` in the same block replaces its value for every untrusted origin, such as `if ($http_origin !~ "^https://trusted\.example$") { set $cors ""; }`.
+A `set` that copies the Origin is exempt as well when a later `if` in the same block replaces the header's variable with a literal for every untrusted origin and no `return`, `break` or `rewrite` comes first, such as `if ($http_origin !~ "^https://trusted\.example$") { set $cors ""; }`.
 
-A reflection is HIGH when the same response also carries `Access-Control-Allow-Credentials: true`, and MEDIUM otherwise. An `add_header` list declared in a block replaces the inherited one, so a server-level credentials header does not reach a location or `if` with an `add_header` of its own unless `add_header_inherit merge` (NGINX 1.29.3+) applies. `more_set_headers` from enclosing blocks always applies, but headers-more runs the enclosing blocks' commands first and each `more_set_headers` replaces the header, so the last `more_set_headers` or `more_clear_headers` for it decides, for the credentials header and the reflected origin alike. A credentials header set by the upstream is not visible to gixy.
+A reflection is HIGH when the same response also carries `Access-Control-Allow-Credentials: true`, and MEDIUM otherwise. An `add_header` list declared in a block replaces the inherited one, so a server-level credentials header does not reach a location or `if` with an `add_header` of its own unless `add_header_inherit merge` (NGINX 1.29.3+) applies. `more_set_headers` from enclosing blocks always applies, but headers-more runs the enclosing blocks' commands first and each `more_set_headers` replaces the header, so the last `more_set_headers` or `more_clear_headers` for it decides, for the credentials header and the reflected origin alike. One with an option such as `-s` or `-t` may not apply, so it does not override an earlier one. A credentials header set by the upstream is not visible to gixy.
 
 ## Why this is a problem
 
